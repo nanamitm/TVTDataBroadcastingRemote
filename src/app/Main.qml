@@ -326,13 +326,17 @@ ApplicationWindow {
                 : Math.min(window.height * 0.7, broadcastContent.implicitHeight + 48 + bottomPadding)
         x: 0
         y: parent ? parent.height - height : 0
+        Binding on y {
+            when: !broadcastDrawer.enter.running && !broadcastDrawer.exit.running
+            value: broadcastDrawer.parent ? broadcastDrawer.parent.height - broadcastDrawer.height : 0
+        }
         padding: 0
         bottomPadding: Overlay.overlay ? Overlay.overlay.SafeArea.margins.bottom : 0
         // フォーカスが無いと戻るボタン (Key_Back) がアプリの終了として扱われる
         focus: true
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-        enter: Transition { NumberAnimation { property: "y"; from: broadcastDrawer.parent.height; to: broadcastDrawer.parent.height - broadcastDrawer.height; duration: 200; easing.type: Easing.OutCubic } }
-        exit: Transition { NumberAnimation { property: "y"; to: broadcastDrawer.parent.height; duration: 150; easing.type: Easing.InCubic } }
+        enter: Transition { NumberAnimation { property: "y"; from: broadcastDrawer.parent ? broadcastDrawer.parent.height : window.height; to: (broadcastDrawer.parent ? broadcastDrawer.parent.height : window.height) - broadcastDrawer.height; duration: 200; easing.type: Easing.OutCubic } }
+        exit: Transition { NumberAnimation { property: "y"; to: broadcastDrawer.parent ? broadcastDrawer.parent.height : window.height; duration: 150; easing.type: Easing.InCubic } }
         background: Rectangle { color: "#1d2936"; radius: 16 }
         Overlay.modal: Rectangle { color: "#99000000" }
         onOpened: remote.requestChannels()
@@ -390,7 +394,7 @@ ApplicationWindow {
                     Accessible.name: "BonDriver"
                     model: remote.channelDrivers
                     displayText: remote.channelDriver ? window.driverLabel(remote.channelDriver) : ""
-                    currentIndex: remote.channelDrivers.indexOf(remote.channelDriver)
+                    Binding on currentIndex { value: remote.channelDrivers.indexOf(remote.channelDriver) }
                     enabled: !remote.channelsLoading
                     delegate: ItemDelegate {
                         required property string modelData
@@ -405,7 +409,7 @@ ApplicationWindow {
                 }
             }
             Label {
-                visible: !broadcastDrawer.channelsSupported || remote.channelSpaces.length === 0
+                visible: !broadcastDrawer.channelsSupported || remote.channelsLoading || remote.channelSpaces.length === 0
                 text: !window.canOperate ? "操作するTVTestを選択してください"
                       : !broadcastDrawer.channelsSupported ? "このTVTestのプラグインはチャンネル一覧に対応していません"
                       : remote.channelsLoading ? "チャンネル一覧を取得しています…"
@@ -482,9 +486,12 @@ ApplicationWindow {
                         pressDelay: 120
                         ScrollIndicator.vertical: ScrollIndicator {}
                         Component.onCompleted: {
-                            for (let i = 0; i < modelData.channels.length; i++) {
-                                if (window.isCurrentChannel(modelData.channels[i])) { positionViewAtIndex(i, ListView.Center); break }
-                            }
+                            Qt.callLater(() => {
+                                if (!modelData || !modelData.channels) return
+                                for (let i = 0; i < modelData.channels.length; i++) {
+                                    if (window.isCurrentChannel(modelData.channels[i])) { positionViewAtIndex(i, ListView.Center); break }
+                                }
+                            })
                         }
                         delegate: ItemDelegate {
                             id: channelRow
@@ -492,7 +499,7 @@ ApplicationWindow {
                             readonly property bool current: window.isCurrentChannel(modelData)
                             width: channelList.width
                             highlighted: current
-                            enabled: window.canOperate
+                            enabled: window.canOperate && !remote.channelsLoading
                             Accessible.name: modelData.name + (modelData.program ? " " + modelData.program.name : "")
                             onClicked: { remote.selectChannel(modelData); broadcastDrawer.close() }
                             contentItem: RowLayout {
@@ -542,10 +549,10 @@ ApplicationWindow {
         readonly property bool available: window.canOperate && window.controls.volume !== undefined
         parent: Overlay.overlay
         width: Math.min(window.width - 24, 420)
-        x: (parent.width - width) / 2
+        x: parent ? (parent.width - width) / 2 : 0
         // ナビゲーションバーに重ならないよう、画面下端の安全領域分を上げる
         // contentItemは既に安全領域内なので、全画面を覆うOverlay側の余白を使う
-        y: parent.height - height - 16 - parent.SafeArea.margins.bottom
+        y: parent ? parent.height - height - 16 - parent.SafeArea.margins.bottom : 0
         padding: 16
         focus: true
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
@@ -665,6 +672,7 @@ ApplicationWindow {
         height: Math.min(window.height - 32, implicitHeight)
         title: "接続設定"
         modal: true
+        focus: true
         onClosed: pendingTarget = ""
         header: Label { text: settings.title; color: "#edf4f8"; font.pixelSize: 20; padding: 18 }
         footer: DialogButtonBox {
@@ -782,7 +790,10 @@ ApplicationWindow {
                 settings.pendingTarget = ""
                 settings.close()
             }
-            if (!window.canOperate) { broadcastDrawer.close(); audioPopup.close() }
+            if (!window.canOperate) { broadcastDrawer.close(); audioPopup.close(); stopRecordDialog.close() }
+            else if (window.controls.record !== true) { stopRecordDialog.close() }
+            if (window.controls.record === true) window.updateRecordElapsed()
+            else window.recordElapsed = "録画中"
         }
         function onChannelsChanged() {
             if (broadcastDrawer.visible) broadcastDrawer.showCurrentSpace()
