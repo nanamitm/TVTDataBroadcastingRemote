@@ -14,6 +14,7 @@ inline bool ValidTargetToken(const std::wstring& token) {
     return true;
 }
 inline bool LoadOrCreateTargetToken(const std::wstring& ini, std::wstring& token) {
+    token.clear();
     // Serialize first-run generation when processes share a plugin INI.
     HANDLE mutex = CreateMutexW(nullptr, FALSE, L"Local\\TVTDataBroadcastingRemote TargetIdentity v1");
     if (!mutex) return false;

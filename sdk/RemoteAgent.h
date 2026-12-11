@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <deque>
 #include <mutex>
@@ -70,7 +71,7 @@ public:
     }
     void Complete(const Command& command, bool dispatched) {
         std::lock_guard lock(m_mutex);
-        if (command.generation != m_generation || m_results.size() >= 16) return;
+        if (command.generation != m_generation || m_results.size() >= MaxResults) return;
         m_results.push_back({{"v", 1}, {"type", "result"}, {"request", command.request},
             {"status", dispatched ? "dispatched" : "unavailable"}});
     }
@@ -79,8 +80,16 @@ public:
     // pages would overflow the output queue.
     void Reply(const Command& command, std::vector<nlohmann::json> pages, bool dispatched) {
         std::lock_guard lock(m_mutex);
-        if (command.generation != m_generation || m_results.size() + pages.size() + 1 > MaxResults) return;
+        if (command.generation != m_generation) return;
+        if (m_results.size() + pages.size() + 1 > MaxResults) {
+            if (m_results.size() < MaxResults) {
+                m_results.push_back({{"v", 1}, {"type", "result"}, {"request", command.request},
+                    {"status", "unavailable"}});
+            }
+            return;
+        }
         for (auto& page : pages) {
+            if (!page.is_object()) continue;
             page["v"] = 1; page["request"] = command.request;
             if (!page.contains("type")) page["type"] = "channelPage";
             m_results.push_back(std::move(page));
@@ -110,8 +119,9 @@ private:
         CloseHandle(operation.hEvent); return ok != FALSE;
     }
     bool Write(HANDLE pipe, const Json& object) {
-        auto bytes = object.dump(-1, ' ', false, Json::error_handler_t::replace) + '\n';
+        auto bytes = object.dump(-1, ' ', false, Json::error_handler_t::replace);
         if (bytes.size() > 16384) return false;
+        bytes.push_back('\n');
         std::size_t offset = 0;
         while (offset < bytes.size()) {
             DWORD written = 0;
@@ -129,6 +139,22 @@ private:
         const bool channels = type == "channels";
         if ((type != "key" && !control && !channels) || !o.contains("request") || !o["request"].is_string()
             || !o.contains("expires") || !o["expires"].is_number()) return false;
+        std::int64_t expiresValue = 0;
+        const auto& exp = o["expires"];
+        if (exp.is_number_integer()) {
+            if (exp.is_number_unsigned()) {
+                const auto u = exp.get<std::uint64_t>();
+                if (u > 9007199254740991ULL) return false;
+                expiresValue = static_cast<std::int64_t>(u);
+            } else {
+                expiresValue = exp.get<std::int64_t>();
+                if (expiresValue < 0 || expiresValue > 9007199254740991LL) return false;
+            }
+        } else {
+            const auto d = exp.get<double>();
+            if (!std::isfinite(d) || d < 0.0 || d > 9007199254740991.0 || std::floor(d) != d) return false;
+            expiresValue = static_cast<std::int64_t>(d);
+        }
         Command command;
         if (channels) {
             command.channels = true;
@@ -145,11 +171,11 @@ private:
         } else {
             if (!o.contains("key") || !o["key"].is_string()) return false;
             command.key = o["key"].get<std::string>();
-            if (command.key.size() > 16) return false;
+            if (command.key.empty() || command.key.size() > 16) return false;
         }
         command.request = o["request"].get<std::string>();
-        command.expires = o["expires"].get<std::int64_t>();
-        if (command.request.size() > 64 || command.expires > Now() + 5000) return false;
+        command.expires = expiresValue;
+        if (command.request.empty() || command.request.size() > 64 || command.expires > Now() + 5000) return false;
         std::lock_guard lock(m_mutex);
         if (m_commands.size() >= 16) return false;
         command.generation = m_generation; m_commands.push_back(std::move(command)); return true;
@@ -193,6 +219,9 @@ private:
     }
     void Run() noexcept {
         while (!Stopped()) {
+            bool hasState = false;
+            { std::lock_guard lock(m_mutex); hasState = !m_state.empty(); }
+            if (!hasState) { WaitForSingleObject(m_stop, 100); continue; }
             HANDLE pipe = CreateFileW(m_pipeName.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
                 OPEN_EXISTING, FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
             if (pipe != INVALID_HANDLE_VALUE) {
