@@ -24,7 +24,7 @@ private:
     struct Client { QString selected; qint64 last = 0;
         qint64 window = 0; int count = 0; quint64 lastSequence = 0; };
     struct Pending { QPointer<QWebSocket> client; QPointer<QLocalSocket> agent;
-        QString id; qint64 expires; };
+        QString id; qint64 expires = 0; };
     void acceptAgents();
     void acceptClients();
     void agentRead(QLocalSocket* socket);
@@ -32,8 +32,9 @@ private:
     void clientMessage(QWebSocket* socket, const QString& text);
     void broadcastTargets();
     void sendTargets(QWebSocket* socket);
-    void release(QWebSocket* socket);
+    void release(QWebSocket* socket, bool broadcast = true);
     void tick();
+    static void closeClient(QWebSocket* socket, QWebSocketProtocol::CloseCode code = QWebSocketProtocol::CloseCodeNormal, const QString& reason = {});
     static void send(QWebSocket* socket, const QJsonObject& o);
     static void send(QLocalSocket* socket, const QJsonObject& o);
     std::unique_ptr<QWebSocketServer> createListener();
