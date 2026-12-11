@@ -63,11 +63,11 @@ try {
     if ($probe) { $probe.Abort(); $probe.Dispose() }
     if ($cancellation) { $cancellation.Dispose() }
     if ($stop) {
-        if (-not $stop.HasExited) { $stop.Kill(); $stop.WaitForExit() }
+        try { if (-not $stop.HasExited) { $stop.Kill(); [void]$stop.WaitForExit(5000) } } catch {}
         $stop.Dispose()
     }
     if ($server) {
-        if (-not $server.HasExited) { $server.Kill(); $server.WaitForExit() }
+        try { if (-not $server.HasExited) { $server.Kill(); [void]$server.WaitForExit(5000) } } catch {}
         $server.Dispose()
     }
     foreach ($name in $savedEnvironment.Keys) { [Environment]::SetEnvironmentVariable($name, $savedEnvironment[$name], 'Process') }

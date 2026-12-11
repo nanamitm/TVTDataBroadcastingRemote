@@ -10,19 +10,26 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-$build = Join-Path $root $BuildDirectory
-$env:JAVA_HOME = $Java
-$env:PATH = "$Ninja;" + $env:PATH
-$ndk = Join-Path $Sdk "ndk/$NdkVersion"
-& $CMake -S $root -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release `
-    "-DCMAKE_TOOLCHAIN_FILE=$Qt/lib/cmake/Qt6/qt.toolchain.cmake" "-DQT_HOST_PATH=$HostQt" `
-    "-DANDROID_SDK_ROOT=$Sdk" "-DANDROID_NDK_ROOT=$ndk" "-DCMAKE_ANDROID_NDK=$ndk" -DREMOTE_BUILD_TESTS=OFF
-if ($LASTEXITCODE -ne 0) { throw 'Android configuration failed' }
-& $CMake --build $build --target apk --parallel 6
-if ($LASTEXITCODE -ne 0) { throw 'Android build failed' }
-# Package a locally installable development APK with the standard Android debug
-# signing identity. No release signing key or password is required or accessed.
-& "$HostQt/bin/androiddeployqt.exe" --input "$build/android-tvt-remote-deployment-settings.json" `
-    --output "$build/android-build" --android-platform android-36 --jdk $Java --gradle
-if ($LASTEXITCODE -ne 0) { throw 'Development APK packaging failed' }
-Write-Output "Development APK: $build/android-build/build/outputs/apk/debug/android-build-debug.apk"
+$build = if ([IO.Path]::IsPathRooted($BuildDirectory)) { [IO.Path]::GetFullPath($BuildDirectory) } else { [IO.Path]::GetFullPath((Join-Path $root $BuildDirectory)) }
+$savedJavaHome = $env:JAVA_HOME
+$savedPath = $env:PATH
+try {
+    $env:JAVA_HOME = $Java
+    $env:PATH = "$Ninja;" + $env:PATH
+    $ndk = Join-Path $Sdk "ndk/$NdkVersion"
+    & $CMake -S $root -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release `
+        "-DCMAKE_TOOLCHAIN_FILE=$Qt/lib/cmake/Qt6/qt.toolchain.cmake" "-DQT_HOST_PATH=$HostQt" `
+        "-DANDROID_SDK_ROOT=$Sdk" "-DANDROID_NDK_ROOT=$ndk" "-DCMAKE_ANDROID_NDK=$ndk" -DREMOTE_BUILD_TESTS=OFF
+    if ($LASTEXITCODE -ne 0) { throw 'Android configuration failed' }
+    & $CMake --build $build --target apk --parallel 6
+    if ($LASTEXITCODE -ne 0) { throw 'Android build failed' }
+    # Package a locally installable development APK with the standard Android debug
+    # signing identity. No release signing key or password is required or accessed.
+    & "$HostQt/bin/androiddeployqt.exe" --input "$build/android-tvt-remote-deployment-settings.json" `
+        --output "$build/android-build" --android-platform android-36 --jdk $Java --gradle
+    if ($LASTEXITCODE -ne 0) { throw 'Development APK packaging failed' }
+    Write-Output "Development APK: $build/android-build/build/outputs/apk/debug/android-build-debug.apk"
+} finally {
+    $env:JAVA_HOME = $savedJavaHome
+    $env:PATH = $savedPath
+}
