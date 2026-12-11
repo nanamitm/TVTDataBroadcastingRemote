@@ -110,4 +110,5 @@ private:
     bool m_active = true;
     bool m_started = false;
     bool m_userDisconnected = false;
+    bool m_manualClaim = false;
 };

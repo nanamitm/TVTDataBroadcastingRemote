@@ -362,8 +362,9 @@ private slots:
         c.press("enter"); QTRY_COMPARE(a.keys.size(), 1);
         c.release(); QTRY_VERIFY(c.status().contains(QStringLiteral("解放しました")));
         QVERIFY(c.selected().isEmpty());
+        // Released: nothing to restore, so a vanished target is not awaited.
         c.claim("disappeared-target");
-        QTRY_COMPARE(c.status(), QStringLiteral("TVTestの再起動を待っています"));
+        QTRY_COMPARE(c.status(), QStringLiteral("TVTestが切断されました"));
         QVERIFY(c.selected().isEmpty());
     }
     void routingOwnershipAndDisconnect() {
