@@ -1,7 +1,6 @@
 #include "Broker.h"
 #include <QDateTime>
 #include <QDir>
-#include <QStandardPaths>
 #include <QCryptographicHash>
 #include <QJsonArray>
 #include <QUuid>
@@ -49,8 +48,8 @@ bool Broker::start(const QHostAddress& address, quint16 port, const QString& pip
     if (lockKey.startsWith(prefix, Qt::CaseInsensitive)) lockKey.remove(0, prefix.size());
     lockKey = lockKey.toLower();
 #endif
-    const auto baseDir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
-    const auto directory = (baseDir.isEmpty() ? QDir::tempPath() : baseDir) + "/TVTDataBroadcastingRemote";
+    // Keep the lock in the temp directory: on Windows RuntimeLocation is the home folder.
+    const auto directory = QDir::tempPath() + "/TVTDataBroadcastingRemote";
     if (!QDir().mkpath(directory)) { m_error = "Cannot create broker lock directory"; return false; }
     m_lock = std::make_unique<QLockFile>(directory + '/' + QString::fromLatin1(
         QCryptographicHash::hash(lockKey.toUtf8(), QCryptographicHash::Sha256).toHex()) + ".lock");
