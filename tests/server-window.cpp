@@ -3,6 +3,8 @@
 #include <QDialog>
 #include <QProcess>
 #include <QTest>
+#include <QElapsedTimer>
+#include <QScopeGuard>
 #include <QTimer>
 #include <qt_windows.h>
 
@@ -11,6 +13,9 @@ class SettingsWindowTest : public QObject {
 private slots:
     void hiddenStartupFirstShow() {
         QProcess child;
+        const auto cleanupChild = qScopeGuard([&] {
+            if (child.state() != QProcess::NotRunning) { child.kill(); child.waitForFinished(3000); }
+        });
         child.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* args) {
             args->startupInfo->dwFlags |= STARTF_USESHOWWINDOW;
             args->startupInfo->wShowWindow = SW_HIDE;
@@ -36,10 +41,17 @@ int main(int argc, char** argv) {
         if (!(startup.dwFlags & STARTF_USESHOWWINDOW) || startup.wShowWindow != SW_HIDE) return 2;
         QDialog window;
         showSettingsWindow(&window);
-        QTimer::singleShot(300, &app, [&] {
-            app.exit(window.isVisible() && !window.isMinimized()
-                && IsWindowVisible(reinterpret_cast<HWND>(window.winId())) ? 0 : 3);
+        QElapsedTimer elapsed; elapsed.start();
+        QTimer poll;
+        QObject::connect(&poll, &QTimer::timeout, &app, [&] {
+            if (window.isVisible() && !window.isMinimized()
+                && IsWindowVisible(reinterpret_cast<HWND>(window.winId()))) {
+                poll.stop(); app.exit(0);
+            } else if (elapsed.elapsed() >= 2000) {
+                poll.stop(); app.exit(3);
+            }
         });
+        poll.start(25);
         return app.exec();
     }
     SettingsWindowTest test;

@@ -135,8 +135,8 @@ private slots:
         QSignalSpy shown(&app, &RemoteClient::volumeKeyPressed);
         QTest::qWait(200);
         QVERIFY(app.volumeKey(Qt::Key_VolumeUp, false));
+        QVERIFY(app.volumeKey(Qt::Key_VolumeUp, true)); // immediately within 150 ms: shown, not stepped
         QTRY_COMPARE(modern.controls.size(), 6); QCOMPARE(modern.controls[5]["value"].toInt(), 60);
-        QVERIFY(app.volumeKey(Qt::Key_VolumeUp, true)); // within 150 ms: shown, not stepped
         QTest::qWait(250); QCOMPARE(modern.controls.size(), 6); QCOMPARE(shown.size(), 2);
         QVERIFY(app.volumeKey(Qt::Key_VolumeMute, false));
         QTRY_COMPARE(modern.controls.size(), 7); QCOMPARE(modern.controls[6]["name"].toString(), QString("mute"));
@@ -699,6 +699,9 @@ private slots:
         const auto pipe = pipeName();
         for (int attempt = 0; attempt < 2; ++attempt) {
             QProcess server;
+            const auto cleanupServer = qScopeGuard([&] {
+                if (server.state() != QProcess::NotRunning) { server.kill(); server.waitForFinished(3000); }
+            });
             server.start(QStringLiteral(REMOTE_SERVER_PATH), {"--no-tray", "--port", "0", "--pipe", pipe});
             QVERIFY(server.waitForStarted(5000));
             QByteArray output;
@@ -751,9 +754,15 @@ private slots:
         QCOMPARE(QString::fromWCharArray(args[5]), QString("--pipe"));
         QCOMPARE(QString::fromWCharArray(args[6]), pipe);
         // Isolated native registry key: never enable actual Windows startup in tests.
-        const auto key = "HKEY_CURRENT_USER\\Software\\nanamitm\\TVTestRemoteTests\\" + pipeName();
+        const auto subkey = pipeName();
+        const auto parentKey = QStringLiteral("HKEY_CURRENT_USER\\Software\\nanamitm\\TVTestRemoteTests");
+        const auto key = parentKey + "\\" + subkey;
         QSettings registry(key, QSettings::NativeFormat);
-        const auto cleanupRegistry = qScopeGuard([&] { registry.clear(); registry.sync(); });
+        const auto cleanupRegistry = qScopeGuard([&] {
+            registry.clear(); registry.sync();
+            QSettings parent(parentKey, QSettings::NativeFormat);
+            parent.remove(subkey); parent.sync();
+        });
         StartupSettings startup(registry, Remote::PipeName); QString error;
         QVERIFY(startup.setEnabled(true, command, error));
         QSettings reloaded(key, QSettings::NativeFormat);
@@ -804,6 +813,7 @@ private slots:
         }, [&](const std::string& key) {
             dispatchThread = GetCurrentThreadId(); pressed = QString::fromStdString(key); return true;
         }, pipe.toStdWString()));
+        const auto stopBridge = qScopeGuard([&] { bridge.Stop(); });
         RemoteClient c; QSignalSpy results(&c, &RemoteClient::commandResult);
         c.connectTo(QString("ws://127.0.0.1:%1").arg(b.port()));
         QTRY_VERIFY(c.connected()); QTRY_COMPARE(c.targets().size(), 1);
@@ -830,6 +840,7 @@ private slots:
             else return false;
             return true;
         }, pipe.toStdWString()));
+        const auto stopBridge = qScopeGuard([&] { bridge.Stop(); });
         RemoteClient c; QSignalSpy results(&c, &RemoteClient::commandResult);
         c.connectTo(QString("ws://127.0.0.1:%1").arg(b.port()));
         QTRY_VERIFY(c.connected()); QTRY_COMPARE(c.targets().size(), 1);
@@ -884,6 +895,7 @@ private slots:
             if (name != "channel") return false;
             tuned = value; return true;
         }, makeSpaces, pipe.toStdWString()));
+        const auto stopBridge = qScopeGuard([&] { bridge.Stop(); });
         RemoteClient c;
         c.connectTo(QString("ws://127.0.0.1:%1").arg(b.port()));
         QTRY_VERIFY(c.connected()); QTRY_COMPARE(c.targets().size(), 1);
