@@ -7,10 +7,16 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $build = Join-Path $root 'build/windows'
-$env:PATH = "$Qt\bin;$Compiler;$Ninja;" + $env:PATH
-& $CMake -S $root -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$Qt"
-if ($LASTEXITCODE -ne 0) { throw 'CMake configuration failed' }
-& $CMake --build $build --parallel 6
-if ($LASTEXITCODE -ne 0) { throw 'Windows build failed' }
-& (Join-Path (Split-Path $CMake) 'ctest.exe') --test-dir $build --output-on-failure
-if ($LASTEXITCODE -ne 0) { throw "Tests failed; see $build/test-results.txt" }
+$savedPath = $env:PATH
+try {
+    $env:PATH = "$Qt\bin;$Compiler;$Ninja;" + $env:PATH
+    $cmakePath = (Get-Command $CMake -ErrorAction Stop).Source
+    & $cmakePath -S $root -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$Qt"
+    if ($LASTEXITCODE -ne 0) { throw 'CMake configuration failed' }
+    & $cmakePath --build $build --parallel 6
+    if ($LASTEXITCODE -ne 0) { throw 'Windows build failed' }
+    & (Join-Path (Split-Path $cmakePath) 'ctest.exe') --test-dir $build --output-on-failure
+    if ($LASTEXITCODE -ne 0) { throw "Tests failed; see $build/test-results.txt and $build/window-test-results.txt" }
+} finally {
+    $env:PATH = $savedPath
+}
