@@ -49,8 +49,12 @@ RemoteClient::RemoteClient(QObject* parent) : QObject(parent) {
         setStatus(QStringLiteral("接続中"));
     });
     connect(&m_socket, &QWebSocket::textMessageReceived, this, &RemoteClient::received);
+    connect(&m_socket, &QWebSocket::binaryMessageReceived, this, [this](const QByteArray&) {
+        disconnectFromServer(); setStatus(QStringLiteral("通信仕様が一致しません"));
+    });
     connect(&m_socket, &QWebSocket::disconnected, this, [this] {
-        m_connectTimeout.stop(); m_watchdog.stop(); m_ready = false; setSelected({}); m_targets.clear();
+        m_connectTimeout.stop(); m_watchdog.stop(); m_ready = false; m_manualClaim = false;
+        m_serverClock.invalidate(); m_serverTime = 0; setSelected({}); m_targets.clear();
         if (m_socket.closeCode() == QWebSocketProtocol::CloseCodePolicyViolated) {
             m_wanted = false; m_userDisconnected = true;
         }
@@ -112,12 +116,15 @@ void RemoteClient::connectTo(const QString& url) {
 }
 void RemoteClient::stopConnection() {
     m_wanted = false; m_reconnect.stop(); m_watchdog.stop(); m_connectTimeout.stop(); m_socket.abort();
-    m_ready = false; setSelected({}); m_targets.clear(); m_restorePending.clear();
+    m_ready = false; m_manualClaim = false; m_serverClock.invalidate(); m_serverTime = 0;
+    setSelected({}); m_targets.clear(); m_restorePending.clear();
     m_volumeThrottle.stop(); m_pendingVolume = -1; m_requestedVolume = -1;
     clearChannels();
 }
 void RemoteClient::clearChannels() {
-    if (m_channelSpaces.isEmpty() && m_channelRequest.isEmpty() && m_channelPages.isEmpty() && m_channelDrivers.isEmpty()) return;
+    if (m_channelSpaces.isEmpty() && m_channelRequest.isEmpty() && m_channelPages.isEmpty()
+        && m_channelDrivers.isEmpty() && m_channelDriver.isEmpty()
+        && m_pendingDrivers.isEmpty() && m_pendingDriver.isEmpty()) return;
     m_channelSpaces.clear(); m_channelRequest.clear(); m_channelPages.clear();
     m_channelDrivers.clear(); m_channelDriver.clear(); m_pendingDrivers.clear(); m_pendingDriver.clear();
     emit channelsChanged();
@@ -148,6 +155,7 @@ void RemoteClient::send(const QJsonObject& o) {
 void RemoteClient::claim(const QString& target) {
     if (!m_ready || target.isEmpty()) return;
     m_restorePending.clear();
+    m_manualClaim = true;
     auto o = Remote::message("claim"); o["target"] = target; send(o);
 }
 void RemoteClient::release() {
@@ -158,7 +166,7 @@ void RemoteClient::release() {
 }
 QString RemoteClient::sendCommand(QJsonObject o) {
     if (!m_active || !m_ready || m_selected.isEmpty()) return {};
-    if (m_socket.bytesToWrite() > 8192) { setStatus(QStringLiteral("送信待ちのため操作を破棄しました")); return {}; }
+    if (m_socket.bytesToWrite() > 8192) { setStatus(QStringLiteral("操作結果: 送信待ちのため操作を破棄しました")); return {}; }
     const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     o["target"] = m_selected; o["sequence"] = static_cast<double>(++m_sequence);
     o["expires"] = static_cast<double>(m_serverTime + m_serverClock.elapsed() + 1500);
@@ -256,6 +264,7 @@ void RemoteClient::restoreSelection() {
     if (match.value("busy").toBool()) {
         setStatus(QStringLiteral("前回のTVTestは別のリモコンが操作中です")); return;
     }
+    m_manualClaim = false;
     auto o = Remote::message("claim"); o["target"] = match.value("id").toString();
     if (!m_lastToken.isEmpty()) o["targetToken"] = m_lastToken;
     send(o);
@@ -285,6 +294,8 @@ void RemoteClient::received(const QString& text) {
         restoreSelection();
     } else if (type == "selection") {
         const auto status = o["status"].toString();
+        const bool manualClaim = m_manualClaim;
+        m_manualClaim = false;
         setSelected(o["target"].toString());
         if (status == "claimed") {
             m_lastTarget = m_selected; m_lastToken.clear();
@@ -297,14 +308,16 @@ void RemoteClient::received(const QString& text) {
         else {
             // Failed claims return the still-owned target, while a disconnected
             // agent returns no target. Preserve the broker's selection in both cases.
-            if (m_selected.isEmpty() && ((status == "target_gone" && !m_lastToken.isEmpty())
-                || status == "identity_conflict")) m_restorePending = m_lastTarget;
+            const bool waitRestart = m_selected.isEmpty() && status == "target_gone" && !manualClaim && !m_lastToken.isEmpty();
+            if (waitRestart || (m_selected.isEmpty() && status == "identity_conflict" && !manualClaim))
+                m_restorePending = m_lastTarget;
             if (status == "released") {
                 m_lastTarget.clear(); m_lastToken.clear(); m_restorePending.clear();
                 QSettings settings; settings.remove("targetId"); settings.remove("targetToken"); settings.remove("targetUrl");
             }
             setStatus(status == "identity_conflict" ? QStringLiteral("操作先識別トークンが重複しています。設定を確認してください")
-                : status == "target_gone" ? (m_selected.isEmpty() ? QStringLiteral("TVTestの再起動を待っています")
+                : status == "target_gone" ? (m_selected.isEmpty()
+                    ? (waitRestart ? QStringLiteral("TVTestの再起動を待っています") : QStringLiteral("TVTestが切断されました"))
                     : QStringLiteral("切り替え先のTVTestは切断されました")) : QStringLiteral("操作権を解放しました"));
         }
     } else if (type == "channelDrivers") {
@@ -335,5 +348,6 @@ void RemoteClient::received(const QString& text) {
             emit channelsChanged();
         }
         if (status != "dispatched") setStatus(QStringLiteral("操作結果: ") + status);
+        else if (m_status.startsWith(QStringLiteral("操作結果:"))) setStatus(QStringLiteral("操作先を選択しました"));
     }
 }
