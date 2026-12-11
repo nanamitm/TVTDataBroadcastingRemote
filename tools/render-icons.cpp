@@ -44,8 +44,10 @@ void ico(const QByteArray& svg, const QString& path) {
                << quint32(frames[i].size()) << offset;
         offset += frames[i].size();
     }
-    for (const auto& frame : frames) stream.writeRawData(frame.constData(), frame.size());
-    if (stream.status() != QDataStream::Ok) qFatal("ICO write failed");
+    for (const auto& frame : frames) {
+        if (stream.writeRawData(frame.constData(), frame.size()) != frame.size()) qFatal("ICO write failed");
+    }
+    if (stream.status() != QDataStream::Ok || !file.flush() || file.error() != QFile::NoError) qFatal("ICO write failed");
 }
 }
 int main(int argc, char** argv) {
@@ -64,8 +66,11 @@ int main(int argc, char** argv) {
     // Remove only the source background, then inset the symbol into Android's
     // adaptive-icon safe area. Background color is a separate Android resource.
     const auto original = remote;
-    remote.replace("<rect width=\"256\" height=\"256\" rx=\"56\" fill=\"#132331\"/>", "");
-    remote.replace("  <g transform=\"rotate(-12 128 128)\">", "  <g transform=\"translate(128 128) scale(0.78) translate(-128 -128) rotate(-12 128 128)\">");
+    const QByteArray bgRect = "<rect width=\"256\" height=\"256\" rx=\"56\" fill=\"#132331\"/>";
+    const QByteArray groupTag = "  <g transform=\"rotate(-12 128 128)\">";
+    if (!remote.contains(bgRect) || !remote.contains(groupTag)) qFatal("Unexpected remote.svg structure");
+    remote.replace(bgRect, "");
+    remote.replace(groupTag, "  <g transform=\"translate(128 128) scale(0.78) translate(-128 -128) rotate(-12 128 128)\">");
     const QList<QString> densities{"mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi"};
     const QList<int> foregroundSizes{108, 162, 216, 324, 432};
     const QList<int> legacySizes{48, 72, 96, 144, 192};
