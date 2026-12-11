@@ -45,12 +45,21 @@ bool Broker::changePort(quint16 port, const std::function<bool(QString&)>& save)
 bool Broker::start(const QHostAddress& address, quint16 port, const QString& pipe) {
     // Windows permits multiple named-pipe servers with the same name. Serialize
     // brokers explicitly so TVTest instances never attach to different brokers.
+    if (pipe.isEmpty()) { m_error = "Invalid IPC name"; return false; }
+    QString lockKey = pipe;
+#ifdef Q_OS_WIN
+    static const QString prefix = QStringLiteral("\\\\.\\pipe\\");
+    if (lockKey.startsWith(prefix, Qt::CaseInsensitive)) lockKey.remove(0, prefix.size());
+    lockKey = lockKey.toLower();
+#endif
+    // Keep the lock in the temp directory: on Windows RuntimeLocation is the home folder.
     const auto directory = QDir::tempPath() + "/TVTDataBroadcastingRemote";
     if (!QDir().mkpath(directory)) { m_error = "Cannot create broker lock directory"; return false; }
     m_lock = std::make_unique<QLockFile>(directory + '/' + QString::fromLatin1(
-        QCryptographicHash::hash(pipe.toUtf8(), QCryptographicHash::Sha256).toHex()) + ".lock");
+        QCryptographicHash::hash(lockKey.toUtf8(), QCryptographicHash::Sha256).toHex()) + ".lock");
     m_lock->setStaleLockTime(0);
     if (!m_lock->tryLock()) { m_error = "A broker already owns this IPC name (or its lock is inaccessible)"; return false; }
+    QLocalServer::removeServer(pipe);
     if (!m_local.listen(pipe)) { m_error = "IPC: " + m_local.errorString(); m_lock.reset(); return false; }
     if (!m_ws->listen(address, port)) { m_error = "WebSocket: " + m_ws->errorString(); m_local.close(); m_lock.reset(); return false; }
     m_timer.start(1000);
