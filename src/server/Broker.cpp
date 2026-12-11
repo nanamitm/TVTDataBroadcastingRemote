@@ -145,24 +145,61 @@ void Broker::agentMessage(QLocalSocket* s, const QJsonObject& o) {
         const auto channels = o["channels"].toArray();
         if (!o["channels"].isArray() || channels.size() > Remote::MaxChannelPageEntries
             || !Remote::integerIn(o["space"], 0, 255) || !Remote::integerIn(o["order"], 0, 255)) { s->abort(); return; }
-        auto page = Remote::message("channelPage");
-        page["id"] = m_pending[request].id; page["space"] = o["space"]; page["order"] = o["order"];
-        page["spaceName"] = o["spaceName"].toString().left(64); page["channels"] = channels;
-        if (Remote::validDriver(o["driver"])) page["driver"] = o["driver"];
-        if (Remote::encode(page).size() <= Remote::MaxMessage) send(m_pending[request].client, page);
+        auto base = Remote::message("channelPage");
+        base["id"] = m_pending[request].id; base["space"] = o["space"]; base["order"] = o["order"];
+        base["spaceName"] = o["spaceName"].toString().left(64);
+        if (Remote::validDriver(o["driver"])) base["driver"] = o["driver"];
+        auto page = base;
+        page["channels"] = channels;
+        if (Remote::encode(page).size() <= Remote::MaxMessage) {
+            send(m_pending[request].client, page);
+        } else {
+            // Re-chunk when replacing the IPC request UUID with a longer client id exceeds MaxMessage.
+            QJsonArray chunk;
+            for (const auto& entry : channels) {
+                QJsonArray candidate = chunk;
+                candidate.append(entry);
+                page = base;
+                page["channels"] = candidate;
+                if (Remote::encode(page).size() > Remote::MaxMessage) {
+                    if (!chunk.isEmpty()) {
+                        page = base; page["channels"] = chunk;
+                        send(m_pending[request].client, page);
+                        chunk = QJsonArray();
+                    }
+                    candidate = QJsonArray{entry};
+                    page = base; page["channels"] = candidate;
+                    if (Remote::encode(page).size() <= Remote::MaxMessage) chunk.append(entry);
+                } else {
+                    chunk.append(entry);
+                }
+            }
+            if (!chunk.isEmpty()) {
+                page = base; page["channels"] = chunk;
+                send(m_pending[request].client, page);
+            }
+        }
     } else if (type == "channelDrivers") {
         // The BonDrivers that have channels (0.7.0), sent before the pages.
         const auto request = o["request"].toString();
         if (!m_pending.contains(request) || m_pending[request].agent != s) return;
         const auto drivers = o["drivers"].toArray();
         if (!o["drivers"].isArray() || drivers.size() > 64) { s->abort(); return; }
-        QJsonArray names;
-        for (const auto& driver : drivers) if (Remote::validDriver(driver)) names.append(driver);
         auto message = Remote::message("channelDrivers");
-        message["id"] = m_pending[request].id; message["drivers"] = names;
+        message["id"] = m_pending[request].id;
         message["driver"] = Remote::validDriver(o["driver"]) ? o["driver"].toString() : QString();
         message["current"] = Remote::validDriver(o["current"]) ? o["current"].toString() : QString();
-        send(m_pending[request].client, message);
+        QJsonArray names;
+        for (const auto& driver : drivers) {
+            if (!Remote::validDriver(driver)) continue;
+            QJsonArray candidate = names;
+            candidate.append(driver);
+            message["drivers"] = candidate;
+            if (Remote::encode(message).size() > Remote::MaxMessage) break;
+            names.append(driver);
+        }
+        message["drivers"] = names;
+        if (Remote::encode(message).size() <= Remote::MaxMessage) send(m_pending[request].client, message);
     } else if (type != "heartbeat") s->abort();
 }
 void Broker::acceptClients() {
