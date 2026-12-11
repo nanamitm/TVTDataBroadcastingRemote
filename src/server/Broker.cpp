@@ -38,8 +38,10 @@ bool Broker::changePort(quint16 port, const std::function<bool(QString&)>& save)
     if (save && !save(m_error)) return false;
     // Reserve and save the new listener before touching the live one.
     auto previous = std::move(m_ws); m_ws = std::move(next);
+    previous->disconnect(this);
     previous->close();
     for (auto* socket : m_clients.keys()) socket->abort();
+    previous.release()->deleteLater();
     return true;
 }
 bool Broker::start(const QHostAddress& address, quint16 port, const QString& pipe) {
@@ -71,6 +73,13 @@ Broker::~Broker() {
     for (auto* s : m_agents.keys()) { s->disconnect(this); s->abort(); delete s; }
     m_ws->close(); m_local.close();
 }
+void Broker::closeClient(QWebSocket* s, QWebSocketProtocol::CloseCode code, const QString& reason) {
+    if (!s) return;
+    s->close(code, reason);
+    QTimer::singleShot(1000, s, [s] {
+        if (s->state() != QAbstractSocket::UnconnectedState) s->abort();
+    });
+}
 void Broker::send(QWebSocket* s, const QJsonObject& o) {
     if (!s || s->state() != QAbstractSocket::ConnectedState) return;
     if (s->bytesToWrite() > Remote::MaxClientBacklog) {
@@ -97,21 +106,26 @@ void Broker::acceptAgents() {
         m_agents.insert(s, Agent{{}, {}, {}, steadyNow()});
         connect(s, &QLocalSocket::readyRead, this, [this, s] { agentRead(s); });
         connect(s, &QLocalSocket::disconnected, this, [this, s] {
+            s->disconnect(this);
             const auto id = m_agents.take(s).id;
             if (auto* owner = m_owners.take(id)) {
-                m_clients[owner].selected.clear();
+                if (auto clientIt = m_clients.find(owner); clientIt != m_clients.end()) clientIt->selected.clear();
                 auto o = Remote::message("selection"); o["status"] = "target_gone"; send(owner, o);
             }
             const auto pending = m_pending.keys();
-            for (const auto& request : pending) if (m_pending[request].agent == s) {
-                const auto p = m_pending.take(request); send(p.client, Remote::result(p.id, "target_gone"));
+            for (const auto& request : pending) {
+                if (auto it = m_pending.find(request); it != m_pending.end() && it->agent == s) {
+                    const auto p = m_pending.take(request); send(p.client, Remote::result(p.id, "target_gone"));
+                }
             }
             broadcastTargets(); s->deleteLater();
         });
     }
 }
 void Broker::agentRead(QLocalSocket* s) {
-    auto& buffer = m_agents[s].buffer;
+    auto agentIt = m_agents.find(s);
+    if (agentIt == m_agents.end()) return;
+    auto& buffer = agentIt->buffer;
     buffer += s->readAll();
     for (;;) {
         const auto end = buffer.indexOf('\n');
@@ -120,13 +134,15 @@ void Broker::agentRead(QLocalSocket* s) {
         const auto line = buffer.left(end); buffer.remove(0, end + 1);
         if (!Remote::decode(line, o)) { s->abort(); return; }
         agentMessage(s, o);
-        if (s->state() != QLocalSocket::ConnectedState) return;
+        if (s->state() != QLocalSocket::ConnectedState || !m_agents.contains(s)) return;
     }
     // An unterminated line may still be a full MaxMessage-byte object awaiting its LF.
     if (buffer.size() > Remote::MaxMessage) s->abort();
 }
 void Broker::agentMessage(QLocalSocket* s, const QJsonObject& o) {
-    auto& a = m_agents[s];
+    auto agentIt = m_agents.find(s);
+    if (agentIt == m_agents.end()) return;
+    auto& a = *agentIt;
     const auto type = o["type"].toString();
     if (a.id.isEmpty() && type != "register") { s->abort(); return; }
     a.last = steadyNow();
@@ -222,12 +238,20 @@ void Broker::acceptClients() {
         s->setMaxAllowedIncomingFrameSize(Remote::MaxMessage);
         m_clients.insert(s, Client{{}, steadyNow()});
         connect(s, &QWebSocket::textMessageReceived, this, [this, s](const QString& text) { clientMessage(s, text); });
-        connect(s, &QWebSocket::binaryMessageReceived, this, [s] { s->close(); });
-        connect(s, &QWebSocket::pong, this, [this, s] { if (m_clients.contains(s)) m_clients[s].last = steadyNow(); });
+        connect(s, &QWebSocket::binaryMessageReceived, this, [s] {
+            closeClient(s, QWebSocketProtocol::CloseCodeDatatypeNotSupported, "Binary not supported");
+        });
+        connect(s, &QWebSocket::pong, this, [this, s] {
+            if (s->state() != QAbstractSocket::ConnectedState) return;
+            if (auto it = m_clients.find(s); it != m_clients.end()) it->last = steadyNow();
+        });
         connect(s, &QWebSocket::disconnected, this, [this, s] {
+            s->disconnect(this);
             release(s); m_clients.remove(s);
             const auto requests = m_pending.keys();
-            for (const auto& request : requests) if (m_pending[request].client == s) m_pending.remove(request);
+            for (const auto& request : requests) {
+                if (auto it = m_pending.find(request); it != m_pending.end() && it->client == s) m_pending.erase(it);
+            }
             s->deleteLater();
         });
         auto ready = Remote::message("ready");
@@ -235,22 +259,26 @@ void Broker::acceptClients() {
         send(s, ready); sendTargets(s);
     }
 }
-void Broker::release(QWebSocket* s) {
+void Broker::release(QWebSocket* s, bool broadcast) {
     auto it = m_clients.find(s);
     if (it == m_clients.end()) return;
-    if (m_owners.value(it->selected) == s) m_owners.remove(it->selected);
+    const bool hadOwner = !it->selected.isEmpty() && m_owners.value(it->selected) == s;
+    if (hadOwner) m_owners.remove(it->selected);
     it->selected.clear();
-    broadcastTargets();
+    if (broadcast && hadOwner) broadcastTargets();
 }
 void Broker::clientMessage(QWebSocket* s, const QString& text) {
+    if (s->state() != QAbstractSocket::ConnectedState) return;
+    auto clientIt = m_clients.find(s);
+    if (clientIt == m_clients.end()) return;
     QJsonObject o;
-    if (!Remote::decode(text.toUtf8(), o)) { s->close(QWebSocketProtocol::CloseCodeProtocolError, "Invalid protocol"); return; }
-    auto& c = m_clients[s];
+    if (!Remote::decode(text.toUtf8(), o)) { closeClient(s, QWebSocketProtocol::CloseCodeProtocolError, "Invalid protocol"); return; }
+    auto& c = *clientIt;
     const auto type = o["type"].toString();
     const auto timestamp = now();
     const auto mono = steadyNow();
     if (c.window == 0 || mono - c.window >= 1000) { c.window = mono; c.count = 0; }
-    if (++c.count > 30) { s->close(QWebSocketProtocol::CloseCodePolicyViolated, "Rate limit"); return; }
+    if (++c.count > 30) { closeClient(s, QWebSocketProtocol::CloseCodePolicyViolated, "Rate limit"); return; }
     c.last = mono;
     if (type == "list") { sendTargets(s); return; }
     if (type == "release") {
@@ -271,14 +299,20 @@ void Broker::clientMessage(QWebSocket* s, const QString& text) {
                 auto r = Remote::message("selection"); r["status"] = "identity_conflict"; r["target"] = c.selected; send(s, r); return;
             }
         }
+        bool ownershipChanged = false;
         if (found) {
             if (m_owners.contains(target) && m_owners[target] != s) status = "busy";
-            else { release(s); c.selected = target; m_owners[target] = s; status = "claimed"; }
+            else {
+                ownershipChanged = (c.selected != target) || (m_owners.value(target) != s);
+                release(s, false); c.selected = target; m_owners[target] = s; status = "claimed";
+            }
         }
         auto r = Remote::message("selection"); r["status"] = status;
-        r["target"] = status == "claimed" ? target : c.selected; send(s, r); broadcastTargets(); return;
+        r["target"] = status == "claimed" ? target : c.selected; send(s, r);
+        if (ownershipChanged) broadcastTargets();
+        return;
     }
-    if (type != "key" && type != "control" && type != "channels") { s->close(QWebSocketProtocol::CloseCodeProtocolError, "Unknown message"); return; }
+    if (type != "key" && type != "control" && type != "channels") { closeClient(s, QWebSocketProtocol::CloseCodeProtocolError, "Unknown message"); return; }
     const auto id = o["id"].toString();
     const auto sequence = o["sequence"].toDouble();
     if (id.isEmpty() || id.size() > 64 || !o["sequence"].isDouble() || !std::isfinite(sequence)
@@ -352,15 +386,21 @@ void Broker::broadcastTargets() {
 void Broker::tick() {
     const auto timestamp = steadyNow();
     const auto agents = m_agents.keys();
-    for (auto* s : agents) if (timestamp - m_agents[s].last > (m_agents[s].id.isEmpty() ? 5000 : 15000)) s->abort();
+    for (auto* s : agents) {
+        if (auto it = m_agents.find(s); it != m_agents.end() && timestamp - it->last > (it->id.isEmpty() ? 5000 : 15000))
+            s->abort();
+    }
     const auto clients = m_clients.keys();
     for (auto* s : clients) {
-        const auto c = m_clients.value(s);
-        if (timestamp - c.last > 15000) s->abort();
+        auto it = m_clients.find(s);
+        if (it == m_clients.end()) continue;
+        if (timestamp - it->last > 15000) s->abort();
         else s->ping();
     }
     const auto requests = m_pending.keys();
-    for (const auto& request : requests) if (m_pending[request].expires <= timestamp) {
-        const auto p = m_pending.take(request); send(p.client, Remote::result(p.id, "timeout"));
+    for (const auto& request : requests) {
+        if (auto it = m_pending.find(request); it != m_pending.end() && it->expires <= timestamp) {
+            const auto p = m_pending.take(request); send(p.client, Remote::result(p.id, "timeout"));
+        }
     }
 }
