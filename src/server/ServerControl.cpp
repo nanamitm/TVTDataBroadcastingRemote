@@ -11,12 +11,16 @@ ServerControl::ServerControl(QObject* parent) : QObject(parent), m_server(this) 
     connect(&m_server, &QLocalServer::newConnection, this, [this] {
         while (auto* socket = m_server.nextPendingConnection()) {
             socket->setReadBufferSize(17);
-            QTimer::singleShot(2000, socket, [socket] { socket->abort(); socket->deleteLater(); });
+            auto* idle = new QTimer(socket);
+            idle->setSingleShot(true);
+            connect(idle, &QTimer::timeout, socket, [socket] { socket->abort(); socket->deleteLater(); });
+            idle->start(2000);
             connect(socket, &QLocalSocket::disconnected, socket, &QObject::deleteLater);
-            connect(socket, &QLocalSocket::readyRead, this, [this, socket, buffer = QByteArray()]() mutable {
+            connect(socket, &QLocalSocket::readyRead, this, [this, socket, idle, buffer = QByteArray()]() mutable {
                 buffer += socket->readAll();
                 if (buffer.size() > 16 || (buffer.contains('\n') && buffer != "stop\n")) { socket->abort(); return; }
                 if (buffer != "stop\n") return;
+                idle->stop();
                 socket->write("stopping\n"); socket->flush();
                 // Let the acknowledgement reach the requesting process first.
                 QTimer::singleShot(100, this, [this] { if (m_stop) m_stop(); });
@@ -26,6 +30,7 @@ ServerControl::ServerControl(QObject* parent) : QObject(parent), m_server(this) 
 }
 bool ServerControl::start(const QString& pipe, std::function<void()> stop) {
     m_stop = std::move(stop);
+    QLocalServer::removeServer(controlName(pipe));
     return m_server.listen(controlName(pipe));
 }
 bool ServerControl::requestStop(const QString& pipe, QString& error) {

@@ -6,6 +6,13 @@
 #include <QCoreApplication>
 #include <QTextStream>
 #include <memory>
+
+namespace {
+QString formatHostForUrl(const QHostAddress& address) {
+    const auto text = address.toString();
+    return address.protocol() == QAbstractSocket::IPv6Protocol ? QStringLiteral("[%1]").arg(text) : text;
+}
+}
 #ifdef Q_OS_WIN
 #include "SettingsWindow.h"
 #include <QAction>
@@ -21,8 +28,10 @@
 #include <QSystemTrayIcon>
 #include <QVBoxLayout>
 
-static int runWithTray(QApplication& app, Broker& broker, ServerSettings& settings, const QString& address, const QString& pipe, bool showWindow) {
-    auto endpoint = QStringLiteral("ws://%1:%2").arg(address).arg(broker.port());
+static int runWithTray(QApplication& app, Broker& broker, ServerSettings& settings, const QHostAddress& hostAddress, const QString& pipe, bool showWindow) {
+    const auto address = hostAddress.toString();
+    const auto urlHost = formatHostForUrl(hostAddress);
+    auto endpoint = QStringLiteral("ws://%1:%2").arg(urlHost).arg(broker.port());
     app.setQuitOnLastWindowClosed(false);
     const QIcon icon(":/icons/server.png");
     app.setWindowIcon(icon);
@@ -69,7 +78,12 @@ static int runWithTray(QApplication& app, Broker& broker, ServerSettings& settin
     QObject::connect(stop, &QPushButton::clicked, &app, &QCoreApplication::quit);
     QMenu menu;
     auto* show = menu.addAction(QStringLiteral("設定"));
-    QObject::connect(show, &QAction::triggered, &status, [&status] { showSettingsWindow(&status); });
+    const auto openSettings = [&] {
+        portInput->setValue(broker.port());
+        portInfo->setText(QStringLiteral("変更後はアプリの接続URLも新しいポートに変更してください。"));
+        showSettingsWindow(&status);
+    };
+    QObject::connect(show, &QAction::triggered, &status, openSettings);
     menu.addSeparator();
     QObject::connect(menu.addAction(QStringLiteral("終了")), &QAction::triggered, &app, &QCoreApplication::quit);
     QSystemTrayIcon tray(icon);
@@ -82,14 +96,14 @@ static int runWithTray(QApplication& app, Broker& broker, ServerSettings& settin
             portInfo->setText(error); return;
         }
         startupCommand = StartupSettings::makeCommand(QCoreApplication::applicationFilePath(), address, broker.port(), pipe);
-        endpoint = QStringLiteral("ws://%1:%2").arg(address).arg(broker.port());
+        endpoint = QStringLiteral("ws://%1:%2").arg(urlHost).arg(broker.port());
         summary->setText(QStringLiteral("サーバーは稼働中です\n待受: %1\nIPC: %2").arg(endpoint, pipe));
         tray.setToolTip(QStringLiteral("TVTest Remote サーバー\n%1").arg(endpoint));
         portInfo->setText(previousPort == broker.port() ? QStringLiteral("待受ポートを保存しました。")
             : QStringLiteral("待受ポートを変更・保存しました。アプリの接続URLも %1 に変更してください。").arg(endpoint));
     });
-    QObject::connect(&tray, &QSystemTrayIcon::activated, &status, [&status](QSystemTrayIcon::ActivationReason reason) {
-        if (reason == QSystemTrayIcon::DoubleClick) showSettingsWindow(&status);
+    QObject::connect(&tray, &QSystemTrayIcon::activated, &status, [&](QSystemTrayIcon::ActivationReason reason) {
+        if (reason == QSystemTrayIcon::DoubleClick) openSettings();
     });
     if (QSystemTrayIcon::isSystemTrayAvailable()) {
         tray.show();
@@ -132,25 +146,27 @@ int main(int argc, char** argv) {
     if (parser.isSet("help") || parser.isSet("help-all")) { QTextStream(stdout) << parser.helpText(); return 0; }
     if (parser.isSet("version")) { QTextStream(stdout) << app.applicationVersion() << '\n'; return 0; }
     auto fail = [](const QString& error) { QTextStream(stderr) << error << '\n'; return 1; };
+    const auto pipe = parser.value("pipe").trimmed();
+    if (pipe.isEmpty()) return fail("Invalid IPC name");
     if (parser.isSet("stop")) {
         QString error;
-        if (!ServerControl::requestStop(parser.value("pipe"), error)) return fail(error);
+        if (!ServerControl::requestStop(pipe, error)) return fail(error);
         QTextStream(stdout) << "Server shutdown requested" << Qt::endl; return 0;
     }
     QHostAddress address;
     QSettings preferences("nanamitm", "TVTestRemoteServer");
-    ServerSettings settings(preferences, parser.value("pipe"));
+    ServerSettings settings(preferences, pipe);
     bool ok = true; const auto port = parser.isSet("port") ? parser.value("port").toUInt(&ok) : settings.port();
     if (!address.setAddress(parser.value("address")) || !ok || port > 65535) return fail("Invalid address/port");
     ServerControl control;
     Broker broker;
-    if (!broker.start(address, quint16(port), parser.value("pipe"))) return fail(broker.errorString());
-    if (!control.start(parser.value("pipe"), [&app] { app.quit(); })) return fail("Local control: " + control.errorString());
-    QTextStream(stdout) << "WS " << address.toString() << ':' << broker.port()
-        << " | IPC " << parser.value("pipe") << Qt::endl;
+    if (!broker.start(address, quint16(port), pipe)) return fail(broker.errorString());
+    if (!control.start(pipe, [&app] { app.quit(); })) return fail("Local control: " + control.errorString());
+    QTextStream(stdout) << "WS " << formatHostForUrl(address) << ':' << broker.port()
+        << " | IPC " << pipe << Qt::endl;
 #ifdef Q_OS_WIN
     if (useTray) return runWithTray(static_cast<QApplication&>(app), broker, settings,
-        address.toString(), parser.value("pipe"), parser.isSet("show-window"));
+        address, pipe, parser.isSet("show-window"));
 #endif
     return app.exec();
 }

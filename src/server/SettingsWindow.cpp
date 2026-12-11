@@ -4,6 +4,7 @@
 #include <qt_windows.h>
 
 void showSettingsWindow(QWidget* window) {
+    if (!window) return;
     // Finish closing the tray menu before activating its settings window.
     QTimer::singleShot(0, window, [window] {
         window->showNormal();
