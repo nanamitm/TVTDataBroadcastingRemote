@@ -4,10 +4,14 @@
 #include <QCryptographicHash>
 #include <QJsonArray>
 #include <QUuid>
+#include <chrono>
 #include <cmath>
 
 namespace {
 qint64 now() { return QDateTime::currentMSecsSinceEpoch(); }
+qint64 steadyNow() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 QString uuid() { return QUuid::createUuid().toString(QUuid::WithoutBraces); }
 }
 Broker::Broker(QObject* parent)
@@ -81,7 +85,7 @@ void Broker::acceptAgents() {
     while (auto* s = m_local.nextPendingConnection()) {
         if (m_agents.size() >= 16) { s->abort(); s->deleteLater(); continue; }
         s->setReadBufferSize(Remote::MaxMessage + 1);
-        m_agents.insert(s, Agent{{}, {}, {}, now()});
+        m_agents.insert(s, Agent{{}, {}, {}, steadyNow()});
         connect(s, &QLocalSocket::readyRead, this, [this, s] { agentRead(s); });
         connect(s, &QLocalSocket::disconnected, this, [this, s] {
             const auto id = m_agents.take(s).id;
@@ -116,7 +120,7 @@ void Broker::agentMessage(QLocalSocket* s, const QJsonObject& o) {
     auto& a = m_agents[s];
     const auto type = o["type"].toString();
     if (a.id.isEmpty() && type != "register") { s->abort(); return; }
-    a.last = now();
+    a.last = steadyNow();
     if (type == "register" || type == "state") {
         if (type == "register" && !a.id.isEmpty()) { s->abort(); return; }
         const auto token = o["targetToken"].toString();
@@ -207,10 +211,10 @@ void Broker::acceptClients() {
         if (m_clients.size() >= 16) { s->close(); s->deleteLater(); continue; }
         s->setMaxAllowedIncomingMessageSize(Remote::MaxMessage);
         s->setMaxAllowedIncomingFrameSize(Remote::MaxMessage);
-        m_clients.insert(s, Client{{}, now()});
+        m_clients.insert(s, Client{{}, steadyNow()});
         connect(s, &QWebSocket::textMessageReceived, this, [this, s](const QString& text) { clientMessage(s, text); });
         connect(s, &QWebSocket::binaryMessageReceived, this, [s] { s->close(); });
-        connect(s, &QWebSocket::pong, this, [this, s] { if (m_clients.contains(s)) m_clients[s].last = now(); });
+        connect(s, &QWebSocket::pong, this, [this, s] { if (m_clients.contains(s)) m_clients[s].last = steadyNow(); });
         connect(s, &QWebSocket::disconnected, this, [this, s] {
             release(s); m_clients.remove(s);
             const auto requests = m_pending.keys();
@@ -235,9 +239,10 @@ void Broker::clientMessage(QWebSocket* s, const QString& text) {
     auto& c = m_clients[s];
     const auto type = o["type"].toString();
     const auto timestamp = now();
-    if (timestamp - c.window >= 1000) { c.window = timestamp; c.count = 0; }
+    const auto mono = steadyNow();
+    if (c.window == 0 || mono - c.window >= 1000) { c.window = mono; c.count = 0; }
     if (++c.count > 30) { s->close(QWebSocketProtocol::CloseCodePolicyViolated, "Rate limit"); return; }
-    c.last = timestamp;
+    c.last = mono;
     if (type == "list") { sendTargets(s); return; }
     if (type == "release") {
         release(s); auto r = Remote::message("selection"); r["status"] = "released"; send(s, r); return;
@@ -313,7 +318,8 @@ void Broker::clientMessage(QWebSocket* s, const QString& text) {
         // seconds once dispatched; wait longer for those replies (dispatch still
         // has to start before `deadline`).
         const bool slow = isChannels || (isControl && o["name"] == "channel");
-        m_pending.insert(request, Pending{s, it.key(), id, slow ? timestamp + 10000 : deadline});
+        const auto waitMs = slow ? 10000 : std::max<qint64>(0, deadline - timestamp);
+        m_pending.insert(request, Pending{s, it.key(), id, mono + waitMs});
         send(it.key(), command); return;
     }
     send(s, Remote::result(id, "target_gone"));
@@ -335,7 +341,7 @@ void Broker::broadcastTargets() {
     for (auto* s : m_clients.keys()) sendTargets(s);
 }
 void Broker::tick() {
-    const auto timestamp = now();
+    const auto timestamp = steadyNow();
     const auto agents = m_agents.keys();
     for (auto* s : agents) if (timestamp - m_agents[s].last > (m_agents[s].id.isEmpty() ? 5000 : 15000)) s->abort();
     const auto clients = m_clients.keys();
