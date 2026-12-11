@@ -9,7 +9,15 @@ $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 if (-not $OutputDirectory) { $OutputDirectory = Join-Path $root 'build/package/windows-x64' }
 $destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
-if (Test-Path -LiteralPath $destination) { Remove-Item -LiteralPath $destination -Recurse -Force }
+if (Test-Path -LiteralPath $destination) {
+    # Clear only an earlier package of this script, never an unrelated folder.
+    $isPackage = (Test-Path -LiteralPath (Join-Path $destination 'tvt-remote-server.exe')) -and
+        (Test-Path -LiteralPath (Join-Path $destination 'qt.conf'))
+    if (@(Get-ChildItem -LiteralPath $destination -Force).Count -gt 0 -and -not $isPackage) {
+        throw "Output directory is not empty and holds no earlier package: $destination"
+    }
+    Remove-Item -LiteralPath $destination -Recurse -Force
+}
 New-Item -ItemType Directory -Path $destination -Force | Out-Null
 $savedPath = $env:PATH
 try {
