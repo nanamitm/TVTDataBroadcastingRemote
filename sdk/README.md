@@ -27,3 +27,7 @@ TVTDataBroadcastingWV2との連携では、このディレクトリの3つのヘ
 ## BonDriverの切り替え（0.7.0）
 
 `DriverChannelList` コールバック（引数は要求されたBonDriverのファイル名、空なら使用中のもの）で `{"driver","current","drivers":[…],"spaces":[…]}` を返すと、ブリッジがBonDriver一覧（`channelDrivers`）とBonDriver名付きのページを送信します。選局値の `driver` が使用中と異なる場合は、プラグイン側で切り替えてから選局してください。
+
+## 全画面表示と録画（0.8.0）
+
+`controls` に `fullscreen`（真偽値）・`record`（真偽値）を通知すると、アプリから全画面切替と録画開始・停止を受け取れます。録画中は `recordStart`（録画開始時刻の UTC Unix エポックミリ秒）も `controls` に含めてください（`recordStart` は状態通知専用で、制御要求は受け付けません）。
